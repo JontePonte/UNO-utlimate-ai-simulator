@@ -11,6 +11,7 @@ extends Control
 @export var condition_player_count: PackedScene
 @export var condition_playable_card_count: PackedScene
 @export var condition_last_move_node_scene: PackedScene
+@export var condition_random_node_scene: PackedScene
 
 @onready var back_button = $MarginContainer/HBoxContainer/BackToMenuButton
 @onready var fullscreen_button = $MarginContainer/HBoxContainer/FullscreenButton
@@ -71,6 +72,8 @@ func _ready():
 	context_menu.add_item("Condition: Table Color Is", 5)
 	context_menu.add_item("Condition: Player Count Is", 6)
 	context_menu.add_item("Condition: Last Move Was", 7)
+	context_menu.add_item("Condition: Random Chance", 8)
+	
 	context_menu.id_pressed.connect(_on_context_menu_id_pressed)
 	context_menu.window_input.connect(_on_menu_window_input.bind(context_menu))
 	node_context_menu.window_input.connect(_on_menu_window_input.bind(node_context_menu))
@@ -166,6 +169,8 @@ func _on_context_menu_id_pressed(id: int):
 		new_node = condition_player_count.instantiate()
 	elif id == 7:
 		new_node = condition_last_move_node_scene.instantiate()
+	elif id == 8:
+		new_node = condition_random_node_scene.instantiate()
 		
 	# 2. Om vi faktiskt skapade en nod, ställ in den!
 	if new_node != null:
@@ -248,6 +253,8 @@ func _on_node_context_menu_id_pressed(id: int):
 				new_node = condition_player_count.instantiate()
 			"Condition: Last Move Was":
 				new_node = condition_last_move_node_scene.instantiate()
+			"Condition: Random Chance":
+				new_node = condition_random_node_scene.instantiate()
 			"Action: Play Card":
 				new_node = action_play_node_scene.instantiate()
 			"Action: Draw Card":
@@ -603,6 +610,8 @@ func _load_ai_graph(file_name: String):
 				new_node = condition_player_count.instantiate()
 			"Condition: Last Move Was":
 				new_node = condition_last_move_node_scene.instantiate()
+			"Condition: Random Chance":
+				new_node = condition_random_node_scene.instantiate()
 			"Action: Play Card":
 				new_node = action_play_node_scene.instantiate()
 			"Action: Draw Card":
@@ -915,6 +924,15 @@ func _build_logic_tree(current_node_name: String) -> Dictionary:
 			else:
 				result["player_target"] = 0
 				result["action_target"] = 0
+		
+		elif node.title == "Condition: Random Chance":
+			var dropdown = node.get_node_or_null("OptionDropdown")
+			result["name"] = "random_chance"
+			if dropdown != null:
+				# Konvertera index 0->90, 1->80, ..., 8->10 direkt!
+				result["chance"] = 90 - (dropdown.selected * 10)
+			else:
+				result["chance"] = 50
 		
 		# Gå vidare i trädet
 		var true_node_name = _get_connected_node(current_node_name, 0)

@@ -185,6 +185,10 @@ func _evaluate_condition(condition_name: String, view: PlayerView, node: Diction
 			elif choice == 2: return playable_count == 0
 			return false
 		
+		"random_chance":
+			var chance = node.get("chance", 50)
+			return randf() * 100.0 < chance
+		
 		"compare_opponent_hand":
 			var target = int(node.get("opponent_target", 0))
 			var condition = int(node.get("opponent_condition", 0))
