@@ -16,6 +16,7 @@ var START_CARD_AMOUNT = 7
 # --- VISUELLA INSTÄLLNINGAR ---
 var visual_mode: bool = false
 var turn_delay: float = 1.0 # Antal sekunder vi pausar mellan dragen om visual_mode är true
+var is_paused: bool = false
 
 func _init(_players: Array[Player], _rules := Rules.new()):
 	state = GameState.new()
@@ -66,7 +67,7 @@ func start_discard_pile():
 # --- TURN MANAGEMENT ---
 func process_turn():
 	if not is_inside_tree(): return
-	while get_tree().paused:
+	while get_tree().paused or is_paused:
 		await get_tree().process_frame
 		if not is_inside_tree(): return
 	
@@ -145,9 +146,15 @@ func process_turn():
 				else:
 					print("Spelaren behöll kortet.")
 			else:
+				# Pausa här om du klickade Pause medan kortet drogs
+				while get_tree().paused or is_paused:
+					await get_tree().process_frame
+					if not is_inside_tree(): return
+					
 				# NYTT: Skapa en ny vy och fråga AI:n om den vill spela eller behålla!
 				var second_view = create_player_view(state.current_player_index)
 				var second_action = await player.take_turn(second_view)
+				if not is_inside_tree(): return
 				
 				# Om AI:n returnerar ett kort nu, så spelar vi det. 
 				# Om den returnerar null (som Always Draw gör), så behålls kortet!
@@ -159,6 +166,7 @@ func process_turn():
 	# --- STEG 3: GÅ VIDARE ---
 	if visual_mode:
 		await get_tree().create_timer(0.1, false).timeout
+		if not is_inside_tree(): return
 		
 	# 1. Byt till nästa spelare (KÖR BARA DETTA EN GÅNG!)
 	await next_player()
@@ -173,6 +181,10 @@ func process_turn():
 		if not upcoming_player.is_human:
 			# Pausa om det är en AI, så vi hinner se vems tur det blev
 			await get_tree().create_timer(turn_delay, false).timeout
+			if not is_inside_tree(): return
+			while get_tree().paused or is_paused:
+				await get_tree().process_frame
+				if not is_inside_tree(): return
 		else:
 			# Om det är människan, kör på direkt för maximal responsivitet
 			await get_tree().process_frame

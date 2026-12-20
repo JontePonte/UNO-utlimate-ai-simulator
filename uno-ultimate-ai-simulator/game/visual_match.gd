@@ -41,6 +41,7 @@ extends Control
 @onready var speed_slider = $SpeedControl/HBox/SpeedSlider
 @onready var speed_reset = $SpeedControl/HBox/ResetButton
 @onready var speed_label = $SpeedControl/Label
+@onready var pause_button = $SpeedControl/PauseButton
 
 signal human_draw_requested
 signal draw_choice_made(should_play: bool)
@@ -60,6 +61,7 @@ const UNO_COLORS = {
 var last_human_clicked_card_node: Control = null
 var last_player_index: int = -1
 var _active_draws: int = 0
+var is_analysis_paused: bool = false
 
 # --- SPELETS LOGIK ---
 var game_manager: GameManager
@@ -79,6 +81,13 @@ func _ready():
 	
 	speed_slider.value_changed.connect(_on_speed_slider_changed)
 	speed_reset.pressed.connect(_on_reset_button_pressed)
+	if GameSettings.slots["bottom"]["is_human"]:
+		pause_button.hide()
+	else:
+		pause_button.show()
+		pause_button.text = "Pause"
+		pause_button.pressed.connect(_on_analysis_pause_pressed)
+	
 	AiManager.ai_profile_saved.connect(_on_ai_profile_updated)
 
 	speed_slider.value = GameSettings.game_speed
@@ -822,6 +831,8 @@ func _unhandled_input(event):
 			for i in range(4):
 				pass
 				#_show_uno_animation(i)
+		if event.keycode == KEY_SPACE and not GameSettings.slots["bottom"]["is_human"]:
+			_on_analysis_pause_pressed()
 
 func show_color_picker():
 	color_picker_menu.show()
@@ -861,6 +872,21 @@ func _update_speed(value: float):
 	speed_label.text = "Game Speed: " + str(value).pad_decimals(1) + "x"
 	# 3. Spara för framtida matcher
 	GameSettings.game_speed = value
+
+# --- ANALYS-PAUS (Fryser AI:n men låter kortens hover-animationer fungera) ---
+func _on_analysis_pause_pressed():
+	if game_over_overlay.visible:
+		return
+		
+	is_analysis_paused = not is_analysis_paused
+	pause_button.text = "Resume" if is_analysis_paused else "Pause"
+	
+	# Pausa / återuppta GameManager (så AI:n slutar ta nya turer)
+	if is_instance_valid(game_manager):
+		game_manager.set_process(not is_analysis_paused)
+		# Om du lägger till 'is_paused' i GameManager så sätter vi den här:
+		if "is_paused" in game_manager:
+			game_manager.is_paused = is_analysis_paused
 
 # När man klickar "Tillbaka" i PAUS-menyn
 func _on_pause_back_pressed():
