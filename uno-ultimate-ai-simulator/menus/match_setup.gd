@@ -158,7 +158,7 @@ func _refresh_ai_lists():
 	
 	for file_name in ai_files:
 		# Snygga till namnet precis som du gjorde förut
-		var display_name = "AI: " + file_name.replace(".json", "").capitalize()
+		var display_name = "AI: " + AiManager.get_display_name(file_name)
 		
 		# Lägg till i listan, och använd AiManagers sökväg för att bygga den fullständiga stigen
 		available_ais.append({
@@ -231,11 +231,13 @@ func _save_settings_to_autoload():
 		var selected_idx = menu.selected
 		GameSettings.slots[key]["ai_path"] = menu.get_item_metadata(selected_idx)
 		
-		# 4. Spara namnet (Om människa -> "You", annars dropdownens text)
+		# 4. Spara namnet (Om människa -> "You", annars rent AI-namn utan "(Built-in)")
 		if i == 0 and bottom_human_check.button_pressed:
 			GameSettings.slots[key]["ai_name"] = "You"
 		else:
-			GameSettings.slots[key]["ai_name"] = menu.get_item_text(selected_idx)
+			var raw_path = menu.get_item_metadata(selected_idx)
+			var file_name = raw_path.get_file()
+			GameSettings.slots[key]["ai_name"] = "AI: " + AiManager.get_display_name(file_name, false)
 
 func _set_option_by_id(opt_btn: OptionButton, id: int):
 	# Hittar vilken rad (index) som har det sparade ID:t och väljer den

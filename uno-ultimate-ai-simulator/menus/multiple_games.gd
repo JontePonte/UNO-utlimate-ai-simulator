@@ -45,6 +45,7 @@ extends Control
 @onready var start_button = $MarginContainer/MainVBox/BottomHBox/HBoxSim/Start
 @onready var exit_button = $MarginContainer/MainVBox/BottomHBox/HBoxSim/HBoxBackExit/ExitGame
 @onready var main_menu_button = $MarginContainer/MainVBox/BottomHBox/HBoxSim/HBoxBackExit/Back
+@onready var unlock_limit_checkbox = $MarginContainer/MainVBox/BottomHBox/HBoxSim/UnlockLimitCheckBox
 
 # En lista som sparar information om de AI:s vi hittar { "name": "Test AI", "path": "res://..." }
 var available_ais = []
@@ -92,6 +93,7 @@ func _ready() -> void:
 	add_five_btn.pressed.connect(_on_add_five_pressed)
 	remove_all_selected_btn.pressed.connect(_on_remove_all_selected_pressed)
 	clear_selected_list_btn.pressed.connect(_on_clear_selected_list_pressed)
+	unlock_limit_checkbox.pressed.connect(_update_math)
 	
 	# Koppla signaler för Round Robin-kalkylatorn (Vi skickar dem direkt till _update_math)
 	two_player_checkbox.pressed.connect(_update_math)
@@ -122,7 +124,7 @@ func _refresh_ai_lists():
 			file.close() # Bra vana att stänga filen när vi är klara
 			
 			if json_data:
-				var display_name = "AI: " + file_name.replace(".json", "").capitalize()
+				var display_name = "AI: " + AiManager.get_display_name(file_name)
 				available_ais.append({
 					"name": display_name,
 					"brain_data": json_data # Vi sparar hela datan här för snabbhet!
@@ -261,7 +263,7 @@ func _run_repeated_matchup():
 		# --- UI UPPDATERING OCH BATCHING ---
 		progress_bar.value = i + 1
 		
-		if i % 50 == 0:
+		if i % 200 == 0:
 			await get_tree().process_frame
 			
 	# --- SIMULERING KLAR ---
@@ -270,7 +272,7 @@ func _run_repeated_matchup():
 	
 	# --- BYGG RESULTAT-TEXTEN ---
 	var final_text = "--- SIMULATION COMPLETE ---\n" # Ändrade till engelska för att matcha ditt UI
-	final_text += "Total number of Matches: " + str(num_matches) + "\n"
+	final_text += "Total number of Matches: " + str(int(num_matches)) + "\n"
 	final_text += "Time: " + str(time_taken).pad_decimals(2) + " seconds\n\n"
 	
 	# Räkna ut vinstprocent och lägg till i texten
@@ -559,7 +561,10 @@ func _update_math():
 	# 1. Inställningar och grundkoll
 	var n = selected_ai_list.item_count
 	var total_matches = 0
-	var max_limit = 15000 # NYTT: Ändra maxgränsen enkelt här!
+	var max_limit = 100000 if unlock_limit_checkbox.button_pressed else 15000
+	match_count_spinbox.max_value = max_limit
+	if match_count_spinbox.value > max_limit:
+		match_count_spinbox.value = max_limit
 	
 	var is_any_type_selected = two_player_checkbox.button_pressed or three_player_checkbox.button_pressed or four_player_checkbox.button_pressed
 	
@@ -615,7 +620,7 @@ func _update_math():
 		total_matches = base_matchups * repetitions
 	
 	# 3. Uppdatera texten på skärmen dynamiskt
-	total_match_number_label.text = "Total matches: " + str(total_matches) + " / " + str(max_limit)
+	total_match_number_label.text = "Total matches: " + str(int(total_matches)) + " / " + str(max_limit)
 	
 	# 4. Säkerhetsspärrar
 	if match_mode_dropdown.selected == 1: # Kollar om vi befinner oss i Round Robin-läget

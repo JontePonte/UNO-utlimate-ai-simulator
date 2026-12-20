@@ -23,7 +23,7 @@ func get_active_player_count() -> int:
 
 # --- MULTIPLE GAMES (SIMULATION) SETTINGS ---
 var sim_settings = {
-	"match_mode": 0,
+	"match_mode": 1,
 	"repeated": {
 		"num_players_idx": 2, # Index 2 = 4 players
 		"num_matches": 100,
@@ -32,7 +32,7 @@ var sim_settings = {
 		"slots": ["", "", "", ""] # Här sparar vi AI-namnen
 	},
 	"round_robin": {
-		"types": [false, false, true], # 2, 3, 4 player checkboxar
+		"types": [true, true, true], # 2, 3, 4 player checkboxar
 		"repetitions": 1,
 		"max_turns": 500,
 		"selected_ais": [] # Här sparar vi en lista med AI-namn

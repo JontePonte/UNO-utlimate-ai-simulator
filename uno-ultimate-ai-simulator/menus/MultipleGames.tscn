@@ -149,6 +149,7 @@ custom_minimum_size = Vector2(0, 10)
 layout_mode = 2
 
 [node name="RepeatedMatchup" type="HBoxContainer" parent="MarginContainer/MainVBox" unique_id=950826926]
+visible = false
 layout_mode = 2
 
 [node name="VBoxL" type="VBoxContainer" parent="MarginContainer/MainVBox/RepeatedMatchup" unique_id=2048965824]
@@ -338,7 +339,6 @@ popup/item_2/text = "Simple"
 popup/item_2/id = 2
 
 [node name="RoundRobin" type="HBoxContainer" parent="MarginContainer/MainVBox" unique_id=1830803528]
-visible = false
 layout_mode = 2
 
 [node name="VBoxL" type="VBoxContainer" parent="MarginContainer/MainVBox/RoundRobin" unique_id=420920737]
@@ -392,7 +392,7 @@ text = "Play each matchup "
 [node name="SpinBox" type="SpinBox" parent="MarginContainer/MainVBox/RoundRobin/VBoxL/MatchupNumber" unique_id=857458919]
 layout_mode = 2
 min_value = 1.0
-max_value = 1000.0
+max_value = 10000.0
 value = 1.0
 rounded = true
 alignment = 1
@@ -423,7 +423,7 @@ label_settings = SubResource("LabelSettings_3hh3q")
 layout_mode = 2
 theme = ExtResource("3_3hh3q")
 min_value = 1.0
-max_value = 1000.0
+max_value = 10000.0
 value = 500.0
 alignment = 1
 
@@ -566,6 +566,11 @@ alignment = 0
 [node name="Spacer4" type="Control" parent="MarginContainer/MainVBox/BottomHBox/HBoxSim" unique_id=216174207]
 custom_minimum_size = Vector2(0, 40)
 layout_mode = 2
+
+[node name="UnlockLimitCheckBox" type="CheckBox" parent="MarginContainer/MainVBox/BottomHBox/HBoxSim" unique_id=933739438]
+layout_mode = 2
+theme_override_font_sizes/font_size = 14
+text = "Unlock 100k limit (Warning: May freeze browser!)"
 
 [node name="Spacer4" type="Control" parent="MarginContainer/MainVBox/BottomHBox" unique_id=593074985]
 custom_minimum_size = Vector2(80, 0)

@@ -411,7 +411,7 @@ func _on_rename_confirmed():
 func _setup_rename_dialog():
 	rename_dialog = ConfirmationDialog.new()
 	rename_dialog.title = "Rename AI"
-	rename_dialog.dialog_text = "Skriv in det nya namnet på din AI:"
+	rename_dialog.dialog_text = "Enter the new name for your AI:"
 	
 	# Skapa en textruta där vi kan skriva
 	rename_input = LineEdit.new()

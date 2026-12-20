@@ -36,7 +36,7 @@ func setup_item(display_name: String, file_name: String, is_standard: bool = fal
 	my_file_name = file_name
 	
 	if is_standard:
-		name_label.text = display_name + " (Standard)"
+		name_label.text = display_name + " (Built-in)"
 		name_label.tooltip_text = "Standard AI - Copy to edit"
 		
 		# Göm knapparna (De kommer förbli gömda även när containern visas vid hover)
