@@ -41,6 +41,12 @@ var rename_input: LineEdit
 var has_unsaved_changes: bool = false
 var unsaved_dialog: ConfirmationDialog
 
+# --- UNDO / REDO ---
+var undo_stack: Array[Dictionary] = []
+var redo_stack: Array[Dictionary] = []
+var _is_restoring_history: bool = false
+const MAX_HISTORY: int = 30
+
 func _ready():
 	#if OS.has_feature("web"):
 		#fullscreen_button.hide()
@@ -108,6 +114,8 @@ func _ready():
 	_update_fullscreen_button_text(is_full)
 
 func _on_connection_request(from_node: StringName, from_port: int, to_node: StringName, to_port: int):
+	_mark_unsaved()
+	
 	# Innan vi drar den nya sladden, måste vi städa bort eventuella gamla!
 	for conn in graph_edit.get_connection_list():
 		
@@ -122,7 +130,6 @@ func _on_connection_request(from_node: StringName, from_port: int, to_node: Stri
 			graph_edit.disconnect_node(conn["from_node"], conn["from_port"], conn["to_node"], conn["to_port"])
 
 	# Nu när portarna garanterat är lediga: Dra den nya sladden!
-	_mark_unsaved()
 	graph_edit.connect_node(from_node, from_port, to_node, to_port)
 
 func _on_disconnection_request(from_node: StringName, from_port: int, to_node: StringName, to_port: int):
@@ -199,6 +206,10 @@ func _on_context_menu_id_pressed(id: int):
 		var color_dropdown = new_node.get_node_or_null("ColorDropdown")
 		if color_dropdown:
 			color_dropdown.item_selected.connect(func(_idx): _mark_unsaved())
+			
+		var num_dropdown = new_node.get_node_or_null("SameNumberDropdown")
+		if num_dropdown:
+			num_dropdown.item_selected.connect(func(_idx): _mark_unsaved())
 		
 		var player_dropdown = new_node.get_node_or_null("HBoxContainer/PlayerDropdown")
 		if player_dropdown:
@@ -267,7 +278,7 @@ func _on_node_context_menu_id_pressed(id: int):
 			new_node.position_offset = node_to_edit.position_offset + Vector2(30, 30)
 			
 			# --- KOPIERA INSTÄLLNINGAR OCH KOPPLA SIGNALER ---
-			var dropdowns = ["OptionDropdown", "OptionsDropdown", "OptionButton", "ColorDropdown", "OpponentDropdown", "ActionDropdown"]
+			var dropdowns = ["OptionDropdown", "OptionsDropdown", "OptionButton", "ColorDropdown", "SameNumberDropdown", "OpponentDropdown", "ActionDropdown"]
 			for d in dropdowns:
 				if node_to_edit.has_node(d) and new_node.has_node(d):
 					new_node.get_node(d).selected = node_to_edit.get_node(d).selected
@@ -299,6 +310,8 @@ func _on_node_context_menu_id_pressed(id: int):
 		node_to_edit = null
 
 func _on_delete_nodes_request(nodes: Array[StringName]):
+	var has_deleted_any = false
+	
 	# Godot ger oss en lista med namnen på alla noder som var markerade
 	for node_name in nodes:
 		# Hitta själva noden baserat på namnet
@@ -312,13 +325,17 @@ func _on_delete_nodes_request(nodes: Array[StringName]):
 			print("Nice try, men du får inte radera startnoden!")
 			continue 
 			
+		# Spara EN snapshot innan första noden raderas i batchen
+		if not has_deleted_any:
+			_mark_unsaved()
+			has_deleted_any = true
+			
 		# 1. Klipp alla sladdar först (precis som i högerklicksmenyn)
 		for conn in graph_edit.get_connection_list():
 			if conn["from_node"] == node_name or conn["to_node"] == node_name:
 				graph_edit.disconnect_node(conn["from_node"], conn["from_port"], conn["to_node"], conn["to_port"])
 		
 		# 2. Radera noden!
-		_mark_unsaved()
 		node_to_delete.queue_free()
 
 func _on_rename_button_pressed():
@@ -339,7 +356,6 @@ func _on_copy_button_pressed():
 		var json_string = file.get_as_text()
 		file.close()
 		
-		# --- ÄNDRINGEN ÄR HÄR ---
 		# Klistra in i OS-urklippet med vår nya magiska funktion!
 		_copy_to_system_clipboard(json_string)
 		
@@ -442,56 +458,10 @@ func _on_save_button_pressed():
 	var save_data = {
 		"ai_name": AiManager.file_to_edit.replace(".json", ""), # Snyggt namn för UI:t
 		"description": "En AI skapad i den visuella editorn.",
-		"visual_data": { # HÄR lägger vi den gamla visuella datan
-			"nodes": [], 
-			"connections": []
-		},
+		"visual_data": _capture_visual_data(),
 		# HÄR bygger vi trädet för spelet!
 		"root": _build_logic_tree(first_logic_node) 
 	}
-	
-	# 1. SPARA ALLA SLADDAR (Byt ut @ mot _)
-	var all_connections = graph_edit.get_connection_list()
-	for conn in all_connections:
-		save_data["visual_data"]["connections"].append({
-			"from_node": String(conn["from_node"]).replace("@", "_"),
-			"from_port": conn["from_port"],
-			"to_node": String(conn["to_node"]).replace("@", "_"),
-			"to_port": conn["to_port"]
-		})
-	
-	# 2. SPARA ALLA NODER
-	for child in graph_edit.get_children():
-		if child is GraphNode:
-			var node_info = {
-				"name": child.name.replace("@", "_"), # Tvätta namnet!
-				"title": child.title,
-				"pos_x": child.position_offset.x,
-				"pos_y": child.position_offset.y
-			}
-			
-			# Spara vanliga rullgardinen (OptionDropdown)
-			if child.has_node("OptionDropdown"):
-				var dropdown = child.get_node("OptionDropdown")
-				node_info["selected_index"] = dropdown.selected
-				
-			if child.has_node("ColorDropdown"):
-				var color_dropdown = child.get_node("ColorDropdown")
-				node_info["color_choice"] = color_dropdown.selected
-			
-			if child.has_node("SameNumberDropdown"):
-				var num_dropdown = child.get_node("SameNumberDropdown")
-				node_info["same_number_choice"] = num_dropdown.selected
-			
-			if child.has_node("OpponentDropdown"):
-				var opponent_dropdown = child.get_node("OpponentDropdown")
-				node_info["opponent_choice"] = opponent_dropdown.selected
-			if child.has_node("HBoxContainer/PlayerDropdown"):
-				node_info["player_target"] = child.get_node("HBoxContainer/PlayerDropdown").selected
-			if child.has_node("ActionDropdown"):
-				node_info["action_target"] = child.get_node("ActionDropdown").selected
-				
-			save_data["visual_data"]["nodes"].append(node_info)
 			
 	# 3. SKRIV TILL JSON-FILEN
 	var file_path = AiManager.AI_FOLDER_PATH + AiManager.file_to_edit
@@ -510,6 +480,7 @@ func _on_save_button_pressed():
 	save_button.text = "Save AI"
 
 func _mark_unsaved():
+	_record_history_snapshot()
 	if not has_unsaved_changes:
 		has_unsaved_changes = true
 		save_button.text = "Save AI *" # Visuell feedback!
@@ -565,6 +536,8 @@ func _load_ai_graph(file_name: String):
 	if not FileAccess.file_exists(file_path):
 		print("Hittade ingen fil, skapar en ny blank duk med Start-nod!")
 		_create_default_start_node()
+		undo_stack.clear()
+		redo_stack.clear()
 		return
 		
 	var file = FileAccess.open(file_path, FileAccess.READ)
@@ -577,6 +550,8 @@ func _load_ai_graph(file_name: String):
 	if error != OK:
 		print("Fel vid läsning av JSON-filen, spawnar Start-nod som backup!")
 		_create_default_start_node()
+		undo_stack.clear()
+		redo_stack.clear()
 		return
 		
 	var data = json.get_data()
@@ -584,106 +559,13 @@ func _load_ai_graph(file_name: String):
 	if not data.has("visual_data") or data["visual_data"]["nodes"].size() == 0:
 		print("Filen saknar visuell data. Spawnar Start-nod!")
 		_create_default_start_node()
+		undo_stack.clear()
+		redo_stack.clear()
 		return
 
-	print("--- BÖRJAR LADDA IN NODER ---")
-	# 3. ÅTERSKAPA ALLA NODER
-	for node_data in data["visual_data"]["nodes"]:
-		var new_node: GraphNode = null
-		
-		# Säkerhets-konvertering till sträng
-		var node_title = str(node_data["title"]) 
-		print("Läser från JSON: Titel = '", node_title, "'")
-		
-		match node_title:
-			"Start: Choose a Card":
-				new_node = root_node_scene.instantiate()
-			"Condition: Check Hand":
-				new_node = condition_hand_node_scene.instantiate()
-			"Condition: Compare Opponent Hand":
-				new_node = condition_opponent_card_count.instantiate()
-			"Condition: Playable Card Count Is":
-				new_node = condition_playable_card_count.instantiate()
-			"Condition: Table Color Is":
-				new_node = condition_table_color_node_scene.instantiate()
-			"Condition: Player Count Is":
-				new_node = condition_player_count.instantiate()
-			"Condition: Last Move Was":
-				new_node = condition_last_move_node_scene.instantiate()
-			"Condition: Random Chance":
-				new_node = condition_random_node_scene.instantiate()
-			"Action: Play Card":
-				new_node = action_play_node_scene.instantiate()
-			"Action: Draw Card":
-				new_node = action_draw_node_scene.instantiate()
-			_: # Detta körs om ingen av ovanstående matchar!
-				print("-> FEL: Titeln '", node_title, "' matchade ingenting! Felstavat?")
-				
-		if new_node != null:
-			# Tvätta namnet om filen har gamla '@'-tecken sparade!
-			new_node.name = str(node_data["name"]).replace("@", "_")
-			new_node.position_offset = Vector2(node_data["pos_x"], node_data["pos_y"])
-			graph_edit.add_child(new_node)
-			
-			new_node.gui_input.connect(_on_node_gui_input.bind(new_node))
-			new_node.dragged.connect(_mark_unsaved.unbind(2))
-			
-			# Ladda in vanliga rullgardinen
-			if node_data.has("selected_index") and new_node.has_node("OptionDropdown"):
-				var dropdown = new_node.get_node("OptionDropdown")
-				dropdown.item_selected.connect(func(_idx): _mark_unsaved())
-				dropdown.selected = int(node_data["selected_index"])
-			
-			# Ladda in färg-rullgardinen
-			if node_data.has("color_choice") and new_node.has_node("ColorDropdown"):
-				var color_dropdown = new_node.get_node("ColorDropdown")
-				color_dropdown.item_selected.connect(func(_idx): _mark_unsaved())
-				color_dropdown.selected = int(node_data["color_choice"])
-				
-			# --- NYTT: Ladda in valet för Samma Nummer ---
-			if node_data.has("same_number_choice") and new_node.has_node("SameNumberDropdown"):
-				var num_dropdown = new_node.get_node("SameNumberDropdown")
-				num_dropdown.item_selected.connect(func(_idx): _mark_unsaved())
-				num_dropdown.selected = int(node_data["same_number_choice"])
-				
-			# --- VIKTIG FIX: Flyttade ut denna så den alltid körs för Action-noden ---
-			# Tvinga Action-noden att dölja/visa rätt menyer baserat på vad som precis laddades
-			if new_node.has_method("_on_action_selected"):
-				var a_dropdown = new_node.get_node_or_null("OptionDropdown")
-				if a_dropdown:
-					new_node._on_action_selected(a_dropdown.selected)
-			
-			if node_data.has("opponent_choice") and new_node.has_node("OpponentDropdown"):
-				var opp_dropdown = new_node.get_node("OpponentDropdown")
-				opp_dropdown.item_selected.connect(func(_idx): _mark_unsaved())
-				opp_dropdown.selected = int(node_data["opponent_choice"])
-			
-			if node_data.has("player_target") and new_node.has_node("HBoxContainer/PlayerDropdown"):
-				var p_drop = new_node.get_node("HBoxContainer/PlayerDropdown")
-				p_drop.item_selected.connect(func(_idx): _mark_unsaved())
-				p_drop.selected = int(node_data["player_target"])
-				
-			if node_data.has("action_target") and new_node.has_node("ActionDropdown"):
-				var a_drop = new_node.get_node("ActionDropdown")
-				a_drop.item_selected.connect(func(_idx): _mark_unsaved())
-				a_drop.selected = int(node_data["action_target"])
-				
-			print("-> Lade till noden: ", new_node.name)
-			
-		else:
-			print("-> FEL: new_node är null! Är dina @export-scener inlagda i Inspektorn?")
-
-	print("--- BÖRJAR DRA SLADDAR ---")
-	# 4. DRA ALLA SLADDAR
-	for conn in data["visual_data"]["connections"]:
-		# Säkerhetstvätta sladdarna från gamla sparningar
-		var safe_from = String(conn["from_node"]).replace("@", "_")
-		var safe_to = String(conn["to_node"]).replace("@", "_")
-		
-		var err = graph_edit.connect_node(StringName(safe_from), conn["from_port"], StringName(safe_to), conn["to_port"])
-		if err != OK:
-			print("-> FEL: Kunde inte dra sladd från ", safe_from, " till ", safe_to)
-			
+	_apply_visual_data(data["visual_data"])
+	undo_stack.clear()
+	redo_stack.clear()
 	print("Laddade in AI-trädet framgångsrikt!")
 
 func _on_test_match_selected(id: int):
@@ -694,16 +576,14 @@ func _on_test_match_selected(id: int):
 	_on_save_button_pressed()
 	
 	# 2. Bygg sökvägen till AI:n vi redigerar just nu
-	# Byt ut "res://ai_profiles/" om dina filer sparas någon annanstans
 	var current_ai_path = "user://ai_profiles/" + AiManager.file_to_edit 
 	var current_ai_name = "AI: " + AiManager.file_to_edit.replace(".json", "")
 	
 	# 3. Uppdatera GameSettings dynamiskt
-	# Nollställ först alla platser så de är avstängda, men tvinga korten att synas
 	for key in GameSettings.slots.keys():
 		GameSettings.slots[key].active = false
 		GameSettings.slots[key].is_human = false
-		GameSettings.slots[key].show_cards = true # <-- Du ville att alla kort alltid ska synas!
+		GameSettings.slots[key].show_cards = true
 		GameSettings.slots[key].ai_name = current_ai_name
 		GameSettings.slots[key].ai_path = current_ai_path
 		
@@ -726,14 +606,11 @@ func _on_test_match_selected(id: int):
 	# BERÄTTA ATT DETTA ÄR ETT TEST!
 	GameSettings.is_test_mode = true
 	
-	# 4. Skapa det flytande fönstret (Samma kod som förut)
+	# 4. Skapa det flytande fönstret
 	var test_window = Window.new()
 	test_window.title = "Test Match (" + str(total_players) + " players): " + AiManager.file_to_edit
 	test_window.size = Vector2i(1024, 576) 
 	test_window.initial_position = Window.WINDOW_INITIAL_POSITION_ABSOLUTE
-	
-	# Sätt positionen (X, Y). 
-	# X = avstånd från vänsterkant, Y = avstånd från överkant.
 	test_window.position = Vector2i(850, 100)
 	
 	test_window.content_scale_size = Vector2i(1920, 1080)
@@ -748,38 +625,26 @@ func _on_test_match_selected(id: int):
 
 # --- VISUELL DEBUGGING ---
 func _on_ai_node_executing(node_name: String):
-	# Hitta noden i vår GraphEdit
 	var node = graph_edit.get_node_or_null(NodePath(node_name))
 	
 	if node != null and node is GraphNode:
-		# 1. En ännu starkare, nästan "neon-gul" färg. 
-		# (Testa Color(0.5, 2.5, 0.5) om du hellre vill ha en stark grön färg!)
 		node.modulate = Color(2.5, 2.5, 0.5) 
-		
-		# 2. Skapa en Tween
 		var tween = get_tree().create_tween()
-		
-		# 3. NYTT TRICK: Låt noden lysa på maxstyrka i 0.5 sekunder först
 		tween.tween_interval(0.5)
-		
-		# 4. Tona sedan mjukt tillbaka till vitt över 1.5 sekunder.
-		# TRANS_SINE gör övergången mycket jämnare och lugnare än EXPO.
 		tween.tween_property(node, "modulate", Color.WHITE, 1.5).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 
 func _create_default_start_node():
 	var root = root_node_scene.instantiate()
-	root.name = "RootNode" # Tvingar den att heta RootNode internt
-	root.position_offset = Vector2(40, 320) # En snygg startposition till vänster
+	root.name = "RootNode"
+	root.position_offset = Vector2(40, 320)
 	graph_edit.add_child(root)
-	
-	# Säg åt noden att lyssna på klick (så vi kan dra sladdar etc, men vår tidigare if-sats blockerar ju Remove-menyn)
 	root.gui_input.connect(_on_node_gui_input.bind(root))
 
 func _get_connected_node(from_node_name: String, from_port: int) -> String:
 	for conn in graph_edit.get_connection_list():
 		if conn["from_node"] == from_node_name and conn["from_port"] == from_port:
 			return conn["to_node"]
-	return "" # Returnerar tomt om ingen sladd är dragen
+	return ""
 
 # Den magiska rekursiva funktionen (Nu med Editor-ID!)
 func _build_logic_tree(current_node_name: String) -> Dictionary:
@@ -791,8 +656,6 @@ func _build_logic_tree(current_node_name: String) -> Dictionary:
 		return {"type": "action", "name": "draw_card"}
 		
 	var result = {}
-	
-	# --- Spara nodens namn i trädet så matchen vet vilken nod det är! ---
 	result["editor_node"] = current_node_name 
 	
 	# ==========================================
@@ -805,7 +668,6 @@ func _build_logic_tree(current_node_name: String) -> Dictionary:
 			result["name"] = "draw_card"
 			
 		elif node.title == "Action: Play Card":
-			# Leta efter rullgardinen säkert
 			var dropdown = node.get_node_or_null("OptionDropdown")
 			if not dropdown: dropdown = node.get_node_or_null("OptionsDropdown")
 			if not dropdown: dropdown = node.get_node_or_null("OptionButton")
@@ -823,22 +685,20 @@ func _build_logic_tree(current_node_name: String) -> Dictionary:
 					8: result["name"] = "play_same_color"
 					9: result["name"] = "play_same_number"
 					
-				# Hämta färgvalet för Wild-korten (som nu är Index 3 och 4!) ---
 				if dropdown.selected == 3 or dropdown.selected == 4:
 					var color_drop = node.get_node_or_null("ColorDropdown")
 					if color_drop:
 						result["color_choice"] = color_drop.selected
 					else:
-						result["color_choice"] = 0 # Fallback till Most numerous
-				# Hämta valet för Samma Nummer (Index 9) ---
+						result["color_choice"] = 0
 				elif dropdown.selected == 9:
 					var num_drop = node.get_node_or_null("SameNumberDropdown")
 					if num_drop:
 						result["same_number_choice"] = num_drop.selected
 					else:
-						result["same_number_choice"] = 0 # Fallback
+						result["same_number_choice"] = 0
 			else:
-				result["name"] = "play_first_playable" # Fallback om noden saknas
+				result["name"] = "play_first_playable"
 				
 		return result
 		
@@ -848,7 +708,6 @@ func _build_logic_tree(current_node_name: String) -> Dictionary:
 	elif "Condition:" in node.title:
 		result["type"] = "condition"
 		
-		# Kolla VILKEN Condition-nod det är!
 		if node.title == "Condition: Check Hand":
 			var dropdown = node.get_node_or_null("OptionDropdown")
 			if not dropdown: dropdown = node.get_node_or_null("OptionsDropdown")
@@ -868,23 +727,22 @@ func _build_logic_tree(current_node_name: String) -> Dictionary:
 					9: result["name"] = "can_play_skip"
 					10: result["name"] = "can_play_reverse"
 			else:
-				result["name"] = "can_play_any_card" # Fallback
+				result["name"] = "can_play_any_card"
 				
 		elif node.title == "Condition: Table Color Is":
 			var dropdown = node.get_node_or_null("OptionDropdown")
 			if dropdown != null:
 				result["name"] = "compare_table_color"
-				result["rank_choice"] = dropdown.selected # Spara vilket index de valde (0-3)!
+				result["rank_choice"] = dropdown.selected
 			else:
 				result["name"] = "compare_table_color"
 				result["rank_choice"] = 0 
 				
-		# --- DE TRE NYA NODERNA ---
 		elif node.title == "Condition: Player Count Is":
 			var dropdown = node.get_node_or_null("OptionDropdown")
 			if dropdown != null:
 				result["name"] = "check_player_count"
-				result["player_count_choice"] = dropdown.selected # (0=2, 1=3, 2=4)
+				result["player_count_choice"] = dropdown.selected
 			else:
 				result["name"] = "check_player_count"
 				result["player_count_choice"] = 0
@@ -893,21 +751,20 @@ func _build_logic_tree(current_node_name: String) -> Dictionary:
 			var dropdown = node.get_node_or_null("OptionDropdown")
 			if dropdown != null:
 				result["name"] = "check_playable_card_count"
-				result["card_count_choice"] = dropdown.selected # (0=Only One, 1=Multiple, 2=None)
+				result["card_count_choice"] = dropdown.selected
 			else:
 				result["name"] = "check_playable_card_count"
 				result["card_count_choice"] = 0
 				
 		elif node.title == "Condition: Compare Opponent Hand":
-			# Den här noden har TVÅ dropdowns!
 			var opp_dropdown = node.get_node_or_null("OpponentDropdown")
 			var opt_dropdown = node.get_node_or_null("OptionDropdown")
 			
 			result["name"] = "compare_opponent_hand"
 			
 			if opp_dropdown != null and opt_dropdown != null:
-				result["opponent_target"] = opp_dropdown.selected # Vem vi tittar på
-				result["opponent_condition"] = opt_dropdown.selected # Vad vi kollar efter
+				result["opponent_target"] = opp_dropdown.selected
+				result["opponent_condition"] = opt_dropdown.selected
 			else:
 				result["opponent_target"] = 0
 				result["opponent_condition"] = 0
@@ -929,7 +786,6 @@ func _build_logic_tree(current_node_name: String) -> Dictionary:
 			var dropdown = node.get_node_or_null("OptionDropdown")
 			result["name"] = "random_chance"
 			if dropdown != null:
-				# Konvertera index 0->90, 1->80, ..., 8->10 direkt!
 				result["chance"] = 90 - (dropdown.selected * 10)
 			else:
 				result["chance"] = 50
@@ -946,35 +802,36 @@ func _build_logic_tree(current_node_name: String) -> Dictionary:
 	return {"type": "action", "name": "draw_card"}
 
 func _input(event):
-	# 1. Spara (Ctrl+S) - Kräver fortfarande specifik knappkoll eftersom det är ett kommando
+	# 1. Kortkommandon (Ctrl+S, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z)
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_S and event.is_command_or_control_pressed():
 			_on_save_button_pressed()
 			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_Z and event.is_command_or_control_pressed():
+			if event.shift_pressed:
+				_redo()
+			else:
+				_undo()
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_Y and event.is_command_or_control_pressed():
+			_redo()
+			get_viewport().set_input_as_handled()
 			
 	# 2. Radera noder (Nu via vår skottsäkra Input Map!)
-	# "is_action_pressed" fångar upp både Backspace och Delete automatiskt
 	if event.is_action_pressed("delete_node"):
 		var nodes_to_delete: Array[StringName] = []
 		
-		# Leta igenom duken efter noder som användaren har markerat
 		for child in graph_edit.get_children():
 			if child is GraphNode and child.selected:
 				nodes_to_delete.append(child.name)
 				
-		# Om vi hittade några markerade noder, skicka dem till raderings-funktionen!
 		if nodes_to_delete.size() > 0:
 			_on_delete_nodes_request(nodes_to_delete)
 			get_viewport().set_input_as_handled()
 
 func _on_menu_window_input(event: InputEvent, menu: PopupMenu):
-	# Fick menyn ett högerklick tagit på sig?
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
-		
-		# Stäng just den här menyn!
 		menu.hide()
-		
-		# Säg åt menyn att kasta klicket, så det inte blöder igenom till bakgrunden
 		menu.set_input_as_handled()
 
 func _on_graph_edit_gui_input(event: InputEvent):
@@ -982,37 +839,27 @@ func _on_graph_edit_gui_input(event: InputEvent):
 		if event.pressed:
 			is_right_dragging = true
 			has_panned = false
-			right_click_start_pos = event.position # Spara exakt var klicket började!
+			right_click_start_pos = event.position
 		else:
-			# Knappen släpps
 			if is_right_dragging:
 				is_right_dragging = false
-				
-				# Om vi inte passerade "Deadzone"-gränsen, räknas det som ett vanligt klick!
 				if not has_panned:
 					right_click_position = event.position
 					context_menu.position = Vector2i(get_viewport().get_mouse_position())
 					context_menu.popup()
 				
 	elif event is InputEventMouseMotion and is_right_dragging:
-		# Har vi rört musen tillräckligt långt från startpunkten?
 		if not has_panned and event.position.distance_to(right_click_start_pos) > DRAG_THRESHOLD:
-			has_panned = true # Nu räknas det officiellt som ett drag!
-			
-		# Om vi dragit tillräckligt långt, börja flytta duken
+			has_panned = true
 		if has_panned:
 			graph_edit.scroll_offset -= event.relative / graph_edit.zoom
 			graph_edit.accept_event()
 
 func _on_submit_to_teacher_pressed():
-	# 1. Tvinga en lokal sparning först, så vi vet att läraren får den absolut senaste versionen!
 	_on_save_button_pressed()
-	
-	# 2. Hämta filnamnet från vår AiManager
 	var file_name = AiManager.file_to_edit
 	var file_path = AiManager.AI_FOLDER_PATH + file_name
 	
-	# 3. Läs in filens innehåll direkt från hårddisken
 	var json_content = ""
 	if FileAccess.file_exists(file_path):
 		var file = FileAccess.open(file_path, FileAccess.READ)
@@ -1022,29 +869,23 @@ func _on_submit_to_teacher_pressed():
 		_show_toast("Error: Could not read file!")
 		return
 	
-	# 4. Packa ihop datan som ska skickas till Google
 	var data_to_send = {
 		"filename": file_name,
 		"content": json_content
 	}
 	var json_payload = JSON.stringify(data_to_send)
 	
-	# 5. Klistra in din Web App URL från Googles Steg 2 HÄR INNAN DU EXPORTERAR!
 	var url = "https://script.google.com/macros/s/AKfycbwdFbSmJ9CLwK8UStbKhUWz9Lk-6xYESp9oPK22XTK4emAYy_OpTn6iCt1Wc9Oi5W_xOw/exec"
 	var headers = ["Content-Type: text/plain"]
 	
-	# 6. Skicka iväg den och ge lite feedback i UI:t
 	drive_uploader.request(url, headers, HTTPClient.METHOD_POST, json_payload)
-	drive_uploader_button.text = "Sending..." # Visuell feedback på knappen!
+	drive_uploader_button.text = "Sending..."
 	drive_uploader_button.disabled = true
 
 func _on_upload_completed(_result, response_code, _headers, _body):
-	# Återställ knappen oavsett hur det gick
 	drive_uploader_button.text = "Submit to Teacher" 
 	drive_uploader_button.disabled = false
 	
-	# Vi accepterar 200 (OK), men även 302 och 400 eftersom Googles 
-	# redirect-system ofta ger felkoder EFTER att filen redan är sparad!
 	if response_code == 200 or response_code == 302 or response_code == 400:
 		print("Uppladdning lyckades (med Google-quirk ", response_code, ")!")
 		_show_toast("Success! Your AI has been submitted.") 
@@ -1052,14 +893,10 @@ func _on_upload_completed(_result, response_code, _headers, _body):
 		print("Något gick fel på riktigt: ", response_code)
 		_show_toast("Error submitting AI! Please try again. Code: " + str(response_code))
 
-
 func _copy_to_system_clipboard(text_to_copy: String):
 	if OS.has_feature("web"):
-		# 1. Skicka texten till en variabel i webbläsarens fönster
 		var window = JavaScriptBridge.get_interface("window")
 		window.godot_clipboard_text = text_to_copy
-		
-		# 2. Ett osynligt JavaScript som tvingar webbläsaren att kopiera texten
 		var js_code = """
 			var ta = document.createElement('textarea');
 			ta.value = window.godot_clipboard_text;
@@ -1072,5 +909,159 @@ func _copy_to_system_clipboard(text_to_copy: String):
 		"""
 		JavaScriptBridge.eval(js_code)
 	else:
-		# Om vi kör Editorn/PC-versionen funkar Godots inbyggda system perfekt
 		DisplayServer.clipboard_set(text_to_copy)
+
+# --- UNDO / REDO (SNAPSHOT-HISTORIK) ---
+func _capture_visual_data() -> Dictionary:
+	var visual_data = {
+		"nodes": [],
+		"connections": []
+	}
+	
+	for conn in graph_edit.get_connection_list():
+		visual_data["connections"].append({
+			"from_node": String(conn["from_node"]).replace("@", "_"),
+			"from_port": conn["from_port"],
+			"to_node": String(conn["to_node"]).replace("@", "_"),
+			"to_port": conn["to_port"]
+		})
+		
+	for child in graph_edit.get_children():
+		if child is GraphNode:
+			var node_info = {
+				"name": String(child.name).replace("@", "_"),
+				"title": child.title,
+				"pos_x": child.position_offset.x,
+				"pos_y": child.position_offset.y
+			}
+			if child.has_node("OptionDropdown"):
+				node_info["selected_index"] = child.get_node("OptionDropdown").selected
+			if child.has_node("ColorDropdown"):
+				node_info["color_choice"] = child.get_node("ColorDropdown").selected
+			if child.has_node("SameNumberDropdown"):
+				node_info["same_number_choice"] = child.get_node("SameNumberDropdown").selected
+			if child.has_node("OpponentDropdown"):
+				node_info["opponent_choice"] = child.get_node("OpponentDropdown").selected
+			if child.has_node("HBoxContainer/PlayerDropdown"):
+				node_info["player_target"] = child.get_node("HBoxContainer/PlayerDropdown").selected
+			if child.has_node("ActionDropdown"):
+				node_info["action_target"] = child.get_node("ActionDropdown").selected
+				
+			visual_data["nodes"].append(node_info)
+			
+	return visual_data
+
+func _apply_visual_data(visual_data: Dictionary):
+	_is_restoring_history = true
+	
+	# 1. Rensa duken helt
+	graph_edit.clear_connections()
+	for child in graph_edit.get_children():
+		if child is GraphNode:
+			graph_edit.remove_child(child)
+			child.queue_free()
+			
+	# 2. Återskapa alla noder
+	for node_data in visual_data["nodes"]:
+		var new_node: GraphNode = null
+		var node_title = str(node_data["title"])
+		
+		match node_title:
+			"Start: Choose a Card":
+				new_node = root_node_scene.instantiate()
+			"Condition: Check Hand":
+				new_node = condition_hand_node_scene.instantiate()
+			"Condition: Compare Opponent Hand":
+				new_node = condition_opponent_card_count.instantiate()
+			"Condition: Playable Card Count Is":
+				new_node = condition_playable_card_count.instantiate()
+			"Condition: Table Color Is":
+				new_node = condition_table_color_node_scene.instantiate()
+			"Condition: Player Count Is":
+				new_node = condition_player_count.instantiate()
+			"Condition: Last Move Was":
+				new_node = condition_last_move_node_scene.instantiate()
+			"Condition: Random Chance":
+				new_node = condition_random_node_scene.instantiate()
+			"Action: Play Card":
+				new_node = action_play_node_scene.instantiate()
+			"Action: Draw Card":
+				new_node = action_draw_node_scene.instantiate()
+			_:
+				print("-> FEL: Titeln '", node_title, "' matchade ingenting! Felstavat?")
+				
+		if new_node != null:
+			new_node.name = str(node_data["name"]).replace("@", "_")
+			new_node.position_offset = Vector2(node_data["pos_x"], node_data["pos_y"])
+			graph_edit.add_child(new_node)
+			
+			new_node.gui_input.connect(_on_node_gui_input.bind(new_node))
+			new_node.dragged.connect(_mark_unsaved.unbind(2))
+			
+			if node_data.has("selected_index") and new_node.has_node("OptionDropdown"):
+				var dropdown = new_node.get_node("OptionDropdown")
+				dropdown.selected = int(node_data["selected_index"])
+				dropdown.item_selected.connect(func(_idx): _mark_unsaved())
+			if node_data.has("color_choice") and new_node.has_node("ColorDropdown"):
+				var color_dropdown = new_node.get_node("ColorDropdown")
+				color_dropdown.selected = int(node_data["color_choice"])
+				color_dropdown.item_selected.connect(func(_idx): _mark_unsaved())
+			if node_data.has("same_number_choice") and new_node.has_node("SameNumberDropdown"):
+				var num_dropdown = new_node.get_node("SameNumberDropdown")
+				num_dropdown.selected = int(node_data["same_number_choice"])
+				num_dropdown.item_selected.connect(func(_idx): _mark_unsaved())
+			if new_node.has_method("_on_action_selected"):
+				var a_dropdown = new_node.get_node_or_null("OptionDropdown")
+				if a_dropdown:
+					new_node._on_action_selected(a_dropdown.selected)
+			if node_data.has("opponent_choice") and new_node.has_node("OpponentDropdown"):
+				var opp_dropdown = new_node.get_node("OpponentDropdown")
+				opp_dropdown.selected = int(node_data["opponent_choice"])
+				opp_dropdown.item_selected.connect(func(_idx): _mark_unsaved())
+			if node_data.has("player_target") and new_node.has_node("HBoxContainer/PlayerDropdown"):
+				var p_drop = new_node.get_node("HBoxContainer/PlayerDropdown")
+				p_drop.selected = int(node_data["player_target"])
+				p_drop.item_selected.connect(func(_idx): _mark_unsaved())
+			if node_data.has("action_target") and new_node.has_node("ActionDropdown"):
+				var a_drop = new_node.get_node("ActionDropdown")
+				a_drop.selected = int(node_data["action_target"])
+				a_drop.item_selected.connect(func(_idx): _mark_unsaved())
+				
+	# 3. Dra alla sladdar
+	for conn in visual_data["connections"]:
+		var safe_from = String(conn["from_node"]).replace("@", "_")
+		var safe_to = String(conn["to_node"]).replace("@", "_")
+		var err = graph_edit.connect_node(StringName(safe_from), conn["from_port"], StringName(safe_to), conn["to_port"])
+		if err != OK:
+			print("-> FEL: Kunde inte dra sladd från ", safe_from, " till ", safe_to)
+			
+	_is_restoring_history = false
+
+func _record_history_snapshot():
+	if _is_restoring_history:
+		return
+	var snap = _capture_visual_data()
+	if not undo_stack.is_empty() and undo_stack.back() == snap:
+		return
+	undo_stack.append(snap)
+	if undo_stack.size() > MAX_HISTORY:
+		undo_stack.pop_front()
+	redo_stack.clear()
+
+func _undo():
+	if undo_stack.is_empty():
+		return
+	redo_stack.append(_capture_visual_data())
+	var prev_state = undo_stack.pop_back()
+	_apply_visual_data(prev_state)
+	has_unsaved_changes = true
+	save_button.text = "Save AI *"
+
+func _redo():
+	if redo_stack.is_empty():
+		return
+	undo_stack.append(_capture_visual_data())
+	var next_state = redo_stack.pop_back()
+	_apply_visual_data(next_state)
+	has_unsaved_changes = true
+	save_button.text = "Save AI *"
