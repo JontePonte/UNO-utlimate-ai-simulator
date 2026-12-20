@@ -47,6 +47,9 @@ var redo_stack: Array[Dictionary] = []
 var _is_restoring_history: bool = false
 const MAX_HISTORY: int = 30
 
+# --- COPY / PASTE FLERA NODER ---
+var node_clipboard: Dictionary = {"nodes": [], "connections": []}
+
 func _ready():
 	#if OS.has_feature("web"):
 		#fullscreen_button.hide()
@@ -802,7 +805,7 @@ func _build_logic_tree(current_node_name: String) -> Dictionary:
 	return {"type": "action", "name": "draw_card"}
 
 func _input(event):
-	# 1. Kortkommandon (Ctrl+S, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z)
+	# 1. Kortkommandon (Ctrl+S, Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z, Ctrl+C, Ctrl+V)
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_S and event.is_command_or_control_pressed():
 			_on_save_button_pressed()
@@ -815,6 +818,16 @@ func _input(event):
 			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_Y and event.is_command_or_control_pressed():
 			_redo()
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_C and event.is_command_or_control_pressed():
+			if rename_dialog.visible:
+				return
+			_copy_selected_nodes()
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_V and event.is_command_or_control_pressed():
+			if rename_dialog.visible:
+				return
+			_paste_nodes()
 			get_viewport().set_input_as_handled()
 			
 	# 2. Radera noder (Nu via vår skottsäkra Input Map!)
@@ -1065,3 +1078,147 @@ func _redo():
 	_apply_visual_data(next_state)
 	has_unsaved_changes = true
 	save_button.text = "Save AI *"
+
+# --- KOPIERA / KLISTRA IN FLERA NODER (CTRL+C / CTRL+V) ---
+func _copy_selected_nodes():
+	var selected_nodes: Array[GraphNode] = []
+	var selected_names: Dictionary = {}
+	
+	for child in graph_edit.get_children():
+		if child is GraphNode and child.selected:
+			# Kopiera aldrig startnoden!
+			if child.name == "RootNode" or child.title == "Start: Choose a Card":
+				continue
+			selected_nodes.append(child)
+			selected_names[String(child.name)] = true
+			
+	if selected_nodes.is_empty():
+		return
+		
+	node_clipboard = {"nodes": [], "connections": []}
+	
+	for node in selected_nodes:
+		var node_info = {
+			"name": String(node.name),
+			"title": node.title,
+			"pos_x": node.position_offset.x,
+			"pos_y": node.position_offset.y
+		}
+		if node.has_node("OptionDropdown"):
+			node_info["selected_index"] = node.get_node("OptionDropdown").selected
+		if node.has_node("ColorDropdown"):
+			node_info["color_choice"] = node.get_node("ColorDropdown").selected
+		if node.has_node("SameNumberDropdown"):
+			node_info["same_number_choice"] = node.get_node("SameNumberDropdown").selected
+		if node.has_node("OpponentDropdown"):
+			node_info["opponent_choice"] = node.get_node("OpponentDropdown").selected
+		if node.has_node("HBoxContainer/PlayerDropdown"):
+			node_info["player_target"] = node.get_node("HBoxContainer/PlayerDropdown").selected
+		if node.has_node("ActionDropdown"):
+			node_info["action_target"] = node.get_node("ActionDropdown").selected
+		node_clipboard["nodes"].append(node_info)
+		
+	# Spara bara sladdar som går MELLAN de markerade noderna
+	for conn in graph_edit.get_connection_list():
+		var from_name = String(conn["from_node"])
+		var to_name = String(conn["to_node"])
+		if selected_names.has(from_name) and selected_names.has(to_name):
+			node_clipboard["connections"].append({
+				"from_node": from_name,
+				"from_port": conn["from_port"],
+				"to_node": to_name,
+				"to_port": conn["to_port"]
+			})
+			
+	_show_toast("Copied " + str(selected_nodes.size()) + " node(s)!")
+
+func _paste_nodes():
+	if node_clipboard["nodes"].is_empty():
+		return
+		
+	_mark_unsaved() # Sparar snapshot för Undo/Redo automatiskt!
+	
+	# Avmarkera alla befintliga noder först
+	for child in graph_edit.get_children():
+		if child is GraphNode:
+			child.selected = false
+			
+	var name_map: Dictionary = {} # Gammalt namn -> Nytt unikt namn
+	var paste_offset = Vector2(40, 40)
+	
+	# 1. Skapa alla nya noder
+	for node_data in node_clipboard["nodes"]:
+		var new_node: GraphNode = null
+		var node_title = str(node_data["title"])
+		
+		match node_title:
+			"Condition: Check Hand":
+				new_node = condition_hand_node_scene.instantiate()
+			"Condition: Compare Opponent Hand":
+				new_node = condition_opponent_card_count.instantiate()
+			"Condition: Playable Card Count Is":
+				new_node = condition_playable_card_count.instantiate()
+			"Condition: Table Color Is":
+				new_node = condition_table_color_node_scene.instantiate()
+			"Condition: Player Count Is":
+				new_node = condition_player_count.instantiate()
+			"Condition: Last Move Was":
+				new_node = condition_last_move_node_scene.instantiate()
+			"Condition: Random Chance":
+				new_node = condition_random_node_scene.instantiate()
+			"Action: Play Card":
+				new_node = action_play_node_scene.instantiate()
+			"Action: Draw Card":
+				new_node = action_draw_node_scene.instantiate()
+				
+		if new_node != null:
+			var old_name = str(node_data["name"])
+			graph_edit.add_child(new_node)
+			name_map[old_name] = String(new_node.name)
+			
+			new_node.position_offset = Vector2(node_data["pos_x"], node_data["pos_y"]) + paste_offset
+			new_node.selected = true # Markera de nya kopiorna direkt!
+			
+			new_node.gui_input.connect(_on_node_gui_input.bind(new_node))
+			new_node.dragged.connect(_mark_unsaved.unbind(2))
+			
+			if node_data.has("selected_index") and new_node.has_node("OptionDropdown"):
+				var d = new_node.get_node("OptionDropdown")
+				d.selected = int(node_data["selected_index"])
+				d.item_selected.connect(func(_idx): _mark_unsaved())
+			if node_data.has("color_choice") and new_node.has_node("ColorDropdown"):
+				var d = new_node.get_node("ColorDropdown")
+				d.selected = int(node_data["color_choice"])
+				d.item_selected.connect(func(_idx): _mark_unsaved())
+			if node_data.has("same_number_choice") and new_node.has_node("SameNumberDropdown"):
+				var d = new_node.get_node("SameNumberDropdown")
+				d.selected = int(node_data["same_number_choice"])
+				d.item_selected.connect(func(_idx): _mark_unsaved())
+			if new_node.has_method("_on_action_selected"):
+				var a_dropdown = new_node.get_node_or_null("OptionDropdown")
+				if a_dropdown:
+					new_node._on_action_selected(a_dropdown.selected)
+			if node_data.has("opponent_choice") and new_node.has_node("OpponentDropdown"):
+				var d = new_node.get_node("OpponentDropdown")
+				d.selected = int(node_data["opponent_choice"])
+				d.item_selected.connect(func(_idx): _mark_unsaved())
+			if node_data.has("player_target") and new_node.has_node("HBoxContainer/PlayerDropdown"):
+				var d = new_node.get_node("HBoxContainer/PlayerDropdown")
+				d.selected = int(node_data["player_target"])
+				d.item_selected.connect(func(_idx): _mark_unsaved())
+			if node_data.has("action_target") and new_node.has_node("ActionDropdown"):
+				var d = new_node.get_node("ActionDropdown")
+				d.selected = int(node_data["action_target"])
+				d.item_selected.connect(func(_idx): _mark_unsaved())
+				
+	# 2. Återskapa sladdarna mellan kopiorna!
+	for conn in node_clipboard["connections"]:
+		var old_from = String(conn["from_node"])
+		var old_to = String(conn["to_node"])
+		if name_map.has(old_from) and name_map.has(old_to):
+			graph_edit.connect_node(StringName(name_map[old_from]), conn["from_port"], StringName(name_map[old_to]), conn["to_port"])
+			
+	# Uppdatera offset i clipboardet så nästa Ctrl+V hamnar lite längre ner
+	for node_data in node_clipboard["nodes"]:
+		node_data["pos_x"] += paste_offset.x
+		node_data["pos_y"] += paste_offset.y
