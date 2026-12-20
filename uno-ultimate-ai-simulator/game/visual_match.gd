@@ -61,6 +61,7 @@ const UNO_COLORS = {
 var last_human_clicked_card_node: Control = null
 var last_player_index: int = -1
 var _active_draws: int = 0
+var _last_play_time_msec: int = 0
 var is_analysis_paused: bool = false
 
 # --- SPELETS LOGIK ---
@@ -341,7 +342,12 @@ func _on_card_drawn(player_index: int, card: Card):
 	var show_face = GameSettings.slots[["bottom", "left", "top", "right"][ui_idx]].show_cards
 	
 	_active_draws += 1 
-	var delay_time = (_active_draws - 1) * 0.15 
+
+	# Kolla om ett kort precis spelades (t.ex. +2 eller +4 som tar 0.4s att landa)
+	var time_since_play = (Time.get_ticks_msec() - _last_play_time_msec) / 1000.0
+	var wait_for_discard = max(0.0, 0.45 - time_since_play)
+
+	var delay_time = wait_for_discard + ((_active_draws - 1) * 0.15)
 	
 	_update_draw_pile_visual()
 	
@@ -395,6 +401,7 @@ func _on_card_drawn(player_index: int, card: Card):
 		target_hand.play_flex_animation()
 
 func _on_card_played(player_index: int, card: Card, declared_color: Card.CardColor):
+	_last_play_time_msec = Time.get_ticks_msec()
 	var p = game_manager.state.players[player_index]
 	var ui_idx = p.get_meta("ui_index")
 	var hand_ui = player_uis[ui_idx] 
